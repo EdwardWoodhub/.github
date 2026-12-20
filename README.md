@@ -18,7 +18,9 @@
 - `ALIYUN_ACR_USERNAME`
 - `ALIYUN_ACR_PASSWORD`
 
-### 极简调用示例（默认镜像名与仓库名一致）
+### 方式 A：在原工作流末尾追加 Job（推荐）
+
+#### 极简调用（默认镜像名与仓库名一致）
 ~~~yaml
   sync-to-acr:
     needs: build
@@ -27,7 +29,7 @@
     secrets: inherit
 ~~~
 
-### 进阶调用示例（自定义镜像名 / 指定精确源标签）
+#### 进阶调用（自定义镜像名 / 指定精确源标签）
 ~~~yaml
   sync-to-acr:
     needs: build
@@ -37,5 +39,26 @@
       oci_image_name: custom-image-name
       source_tag: ${{ needs.build.outputs.release_tag || 'latest' }}
       target_tag: ${{ needs.build.outputs.release_tag || '' }}
+    secrets: inherit
+~~~
+
+### 方式 B：单独新建 `.github/workflows/sync-acr.yml`
+
+适用于不想改动原 `build.yml` / `pipeline.yml` 的仓库。注意将 `workflows:` 中的名称改为原工作流的 `name:` 字段。
+
+~~~yaml
+name: Sync GHCR to Aliyun ACR
+
+on:
+  workflow_run:
+    workflows: ["Build LXQt CloudOS Based On openSUSE and Publish ISO"] # 改成原工作流的 name
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  sync-to-acr:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    uses: EdwardWoodhub/.github/.github/workflows/sync-ghcr-to-acr.yml@main
     secrets: inherit
 ~~~
