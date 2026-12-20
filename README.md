@@ -19,9 +19,23 @@
 - `ALIYUN_ACR_PASSWORD`
 
 ### 极简调用示例（默认镜像名与仓库名一致）
-```yaml
+~~~yaml
   sync-to-acr:
     needs: build
     if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     uses: EdwardWoodhub/.github/.github/workflows/sync-ghcr-to-acr.yml@main
     secrets: inherit
+~~~
+
+### 进阶调用示例（自定义镜像名 / 指定精确源标签）
+~~~yaml
+  sync-to-acr:
+    needs: build
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    uses: EdwardWoodhub/.github/.github/workflows/sync-ghcr-to-acr.yml@main
+    with:
+      oci_image_name: custom-image-name
+      source_tag: ${{ needs.build.outputs.release_tag || 'latest' }}
+      target_tag: ${{ needs.build.outputs.release_tag || '' }}
+    secrets: inherit
+~~~
