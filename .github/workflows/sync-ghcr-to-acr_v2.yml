@@ -23,6 +23,11 @@ on:
         required: false
         type: string
         default: "ghcr.io"
+      timeout_minutes:
+        description: "同步任务超时时间（分钟）"
+        required: false
+        type: number
+        default: 30
       update_latest_release:
         description: "是否将镜像层数与体积自动追加到最新的 GitHub Release 正文中"
         required: false
