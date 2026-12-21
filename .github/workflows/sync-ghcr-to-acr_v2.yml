@@ -23,6 +23,11 @@ on:
         required: false
         type: string
         default: "ghcr.io"
+      update_latest_release:
+        description: "是否将镜像层数与体积自动追加到最新的 GitHub Release 正文中"
+        required: false
+        type: boolean
+        default: false
     secrets:
       ALIYUN_ACR_REGISTRY:
         required: true
@@ -51,6 +56,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       packages: read
+      contents: write
     outputs:
       final_tag: ${{ steps.meta.outputs.final_tag }}
       image_size_mb: ${{ steps.stats.outputs.image_size_mb }}
@@ -168,3 +174,35 @@ jobs:
           echo "image_size_mb=${TOTAL_MB}" >> "$GITHUB_OUTPUT"
           echo "image_size_gb=${TOTAL_GB}" >> "$GITHUB_OUTPUT"
           echo "image_layer_count=${LAYER_COUNT}" >> "$GITHUB_OUTPUT"
+
+      - name: Append Image Stats to Latest GitHub Release
+        if: inputs.update_latest_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LAYER_COUNT: ${{ steps.stats.outputs.image_layer_count }}
+          TOTAL_MB: ${{ steps.stats.outputs.image_size_mb }}
+          TOTAL_GB: ${{ steps.stats.outputs.image_size_gb }}
+        run: |
+          set -e
+          LATEST_TAG=$(gh release list -R "${{ github.repository }}" --limit 1 --json tagName -q '.[0].tagName')
+          if [ -z "$LATEST_TAG" ]; then
+            echo "未找到任何 Release，跳过回填。"
+            exit 0
+          fi
+
+          gh release view "$LATEST_TAG" -R "${{ github.repository }}" --json body -q '.body' > /tmp/release_body.md
+
+          if grep -q "Compressed Size:" /tmp/release_body.md; then
+            echo "Release ${LATEST_TAG} 已包含体积信息，跳过重复写入。"
+            exit 0
+          fi
+
+          cat <<EOF >> /tmp/release_body.md
+
+          ### 📦 镜像体积统计 (ACR)
+          - **Image Layers:** \`${LAYER_COUNT}\` 层
+          - **Compressed Size:** **${TOTAL_MB} MB** (~${TOTAL_GB} GB)
+          EOF
+
+          gh release edit "$LATEST_TAG" -R "${{ github.repository }}" --notes-file /tmp/release_body.md
+          echo "已成功将体积信息追加到 Release: ${LATEST_TAG}"
