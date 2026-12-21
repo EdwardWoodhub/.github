@@ -59,6 +59,7 @@ on:
 jobs:
   sync-acr:
     runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.timeout_minutes }}
     permissions:
       packages: read
       contents: write
