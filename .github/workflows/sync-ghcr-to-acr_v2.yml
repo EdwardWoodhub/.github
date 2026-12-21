@@ -190,7 +190,9 @@ jobs:
           TOTAL_GB: ${{ steps.stats.outputs.image_size_gb }}
         run: |
           set -e
-          LATEST_TAG=$(gh release list -R "${{ github.repository }}" --limit 1 --json tagName -q '.[0].tagName')
+          # LATEST_TAG=$(gh release list -R "${{ github.repository }}" --limit 1 --json tagName -q '.[0].tagName')
+          # 改为（精准获取标记为 Latest 的 Release，如果仓库没有 Latest 再回退到列表第一个）：
+          LATEST_TAG=$(gh release view -R "${{ github.repository }}" --json tagName -q '.tagName' 2>/dev/null || gh release list -R "${{ github.repository }}" --limit 1 --json tagName -q '.[0].tagName')
           if [ -z "$LATEST_TAG" ]; then
             echo "未找到任何 Release，跳过回填。"
             exit 0
