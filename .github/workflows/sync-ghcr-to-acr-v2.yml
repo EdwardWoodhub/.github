@@ -1,0 +1,170 @@
+name: Sync GHCR Image to Aliyun ACR (with Size Stats)
+
+on:
+  workflow_call:
+    inputs:
+      oci_image_name:
+        description: "OCI 镜像名称（留空则自动使用当前仓库名的小写形式）"
+        required: false
+        type: string
+        default: ""
+      source_tag:
+        description: "GHCR 源标签（默认拉取 latest）"
+        required: false
+        type: string
+        default: "latest"
+      target_tag:
+        description: "自定义 ACR 历史标签（留空则按事件类型自动生成）"
+        required: false
+        type: string
+        default: ""
+      registry:
+        description: "源镜像仓库地址"
+        required: false
+        type: string
+        default: "ghcr.io"
+    secrets:
+      ALIYUN_ACR_REGISTRY:
+        required: true
+      ALIYUN_ACR_USERNAME:
+        required: true
+      ALIYUN_ACR_PASSWORD:
+        required: true
+      ALIYUN_ACR_NAMESPACE:
+        required: true
+    outputs:
+      final_tag:
+        description: "最终推送到 ACR 的历史版本标签"
+        value: ${{ jobs.sync-acr.outputs.final_tag }}
+      image_size_mb:
+        description: "镜像网络传输体积 (MB)"
+        value: ${{ jobs.sync-acr.outputs.image_size_mb }}
+      image_size_gb:
+        description: "镜像网络传输体积 (GB)"
+        value: ${{ jobs.sync-acr.outputs.image_size_gb }}
+      image_layer_count:
+        description: "镜像层数"
+        value: ${{ jobs.sync-acr.outputs.image_layer_count }}
+
+jobs:
+  sync-acr:
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: read
+    outputs:
+      final_tag: ${{ steps.meta.outputs.final_tag }}
+      image_size_mb: ${{ steps.stats.outputs.image_size_mb }}
+      image_size_gb: ${{ steps.stats.outputs.image_size_gb }}
+      image_layer_count: ${{ steps.stats.outputs.image_layer_count }}
+
+    steps:
+      - name: Generate Metadata and Immutable Version Tag
+        id: meta
+        run: |
+          set -e
+          ACTOR_LOWER=$(echo "${{ github.actor }}" | tr '[:upper:]' '[:lower:]')
+          REPO_LOWER=$(echo "${{ github.event.repository.name }}" | tr '[:upper:]' '[:lower:]')
+
+          # 未传入 oci_image_name 时，自动取当前仓库名
+          IMAGE_NAME="${{ inputs.oci_image_name }}"
+          IMAGE_NAME="${IMAGE_NAME:-$REPO_LOWER}"
+
+          SOURCE_IMAGE="${{ inputs.registry }}/${ACTOR_LOWER}/${IMAGE_NAME}:${{ inputs.source_tag }}"
+
+          # 未传入 target_tag 时，按触发事件自动生成不可变历史标签
+          if [ -n "${{ inputs.target_tag }}" ]; then
+            FINAL_TAG="${{ inputs.target_tag }}"
+          else
+            DATE_TAG=$(date -u +'%Y%m%d-%H%M%S')
+            SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
+            if [ "${{ github.event_name }}" = "schedule" ]; then
+              FINAL_TAG="nightly-${DATE_TAG}"
+            elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              FINAL_TAG="manual-${DATE_TAG}-${SHORT_SHA}"
+            else
+              FINAL_TAG="commit-${DATE_TAG}-${SHORT_SHA}"
+            fi
+          fi
+
+          echo "IMAGE_NAME=${IMAGE_NAME}" >> "$GITHUB_ENV"
+          echo "SOURCE_IMAGE=${SOURCE_IMAGE}" >> "$GITHUB_ENV"
+          echo "FINAL_TAG=${FINAL_TAG}" >> "$GITHUB_ENV"
+          echo "final_tag=${FINAL_TAG}" >> "$GITHUB_OUTPUT"
+
+          echo "=== 同步元数据 ==="
+          echo "Source     : ${SOURCE_IMAGE}"
+          echo "Target Tag : ${FINAL_TAG}"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ inputs.registry }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Aliyun ACR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ secrets.ALIYUN_ACR_REGISTRY }}
+          username: ${{ secrets.ALIYUN_ACR_USERNAME }}
+          password: ${{ secrets.ALIYUN_ACR_PASSWORD }}
+
+      - name: Pull, Retag and Push to Aliyun ACR
+        env:
+          ACR_REGISTRY: ${{ secrets.ALIYUN_ACR_REGISTRY }}
+          ACR_NAMESPACE: ${{ secrets.ALIYUN_ACR_NAMESPACE }}
+        run: |
+          set -e
+          if [ -z "$ACR_REGISTRY" ] || [ -z "$ACR_NAMESPACE" ]; then
+            echo "Error: ALIYUN_ACR_REGISTRY or ALIYUN_ACR_NAMESPACE secret is not set!"
+            exit 1
+          fi
+
+          ALIYUN_TAG_IMAGE="${ACR_REGISTRY}/${ACR_NAMESPACE}/${IMAGE_NAME}:${FINAL_TAG}"
+          ALIYUN_LATEST_IMAGE="${ACR_REGISTRY}/${ACR_NAMESPACE}/${IMAGE_NAME}:latest"
+
+          echo "==> Pulling ${SOURCE_IMAGE}..."
+          docker pull "${SOURCE_IMAGE}"
+
+          echo "==> Tagging and pushing ${ALIYUN_TAG_IMAGE} & latest..."
+          docker tag "${SOURCE_IMAGE}" "${ALIYUN_TAG_IMAGE}"
+          docker tag "${SOURCE_IMAGE}" "${ALIYUN_LATEST_IMAGE}"
+          docker push "${ALIYUN_TAG_IMAGE}"
+          docker push "${ALIYUN_LATEST_IMAGE}"
+
+      - name: Set up regctl
+        uses: regclient/actions/regctl-installer@main
+
+      - name: Calculate Image Size & Write to Job Summary
+        id: stats
+        env:
+          ACR_REGISTRY: ${{ secrets.ALIYUN_ACR_REGISTRY }}
+          ACR_NAMESPACE: ${{ secrets.ALIYUN_ACR_NAMESPACE }}
+        run: |
+          set -e
+          TARGET_IMAGE="${ACR_REGISTRY}/${ACR_NAMESPACE}/${IMAGE_NAME}:${FINAL_TAG}"
+
+          echo "${{ secrets.ALIYUN_ACR_PASSWORD }}" | regctl registry login "${ACR_REGISTRY}" -u "${{ secrets.ALIYUN_ACR_USERNAME }}" --pass-stdin
+
+          echo "==================== 镜像层大小详情 ===================="
+          regctl image manifest "${TARGET_IMAGE}" \
+            --format '{{range .Layers}}{{.Size}} {{.Digest}}{{println}}{{end}}' | \
+            awk '{printf "Layer %02d: %8.2f MB  (%s)\n", NR, $1/1024/1024, $2}'
+
+          TOTAL_MB=$(regctl image manifest "${TARGET_IMAGE}" --format '{{range .Layers}}{{.Size}}{{println}}{{end}}' | awk '{sum+=$1} END {printf "%.2f", sum/1024/1024}')
+          TOTAL_GB=$(awk -v mb="$TOTAL_MB" 'BEGIN {printf "%.2f", mb/1024}')
+          LAYER_COUNT=$(regctl image manifest "${TARGET_IMAGE}" --format '{{len .Layers}}')
+
+          echo "=========================================================="
+          echo "计算结果: 共 ${LAYER_COUNT} 层，总大小为 ${TOTAL_MB} MB (${TOTAL_GB} GB)"
+
+          cat <<EOF >> "$GITHUB_STEP_SUMMARY"
+          ### 📦 镜像发布与体积报告
+          - **镜像名称**: \`${IMAGE_NAME}:${FINAL_TAG}\` (已同步更新 \`latest\`)
+          - **镜像层数**: \`${LAYER_COUNT}\` 层
+          - **网络传输体积**: **${TOTAL_MB} MB** (~${TOTAL_GB} GB)
+          EOF
+
+          echo "image_size_mb=${TOTAL_MB}" >> "$GITHUB_OUTPUT"
+          echo "image_size_gb=${TOTAL_GB}" >> "$GITHUB_OUTPUT"
+          echo "image_layer_count=${LAYER_COUNT}" >> "$GITHUB_OUTPUT"
